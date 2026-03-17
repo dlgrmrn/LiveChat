@@ -1,9 +1,9 @@
 const socket = io();
 
-let anonymous = "";
-let typeError = "";
+let myUsername = "";
 let isTyping = false;
-let typingHours = new Set();
+let typingTimer = null;
+const typingUsers = new Set();
 
 const overlay = document.getElementById("overlay");
 const app = document.getElementById("app");
@@ -12,14 +12,14 @@ const joinBtn = document.getElementById("joinBtn");
 const msgInput = document.getElementById("msgInput");
 const sendBtn = document.getElementById("sendBtn");
 const messages = document.getElementById("messages");
-const usersList = document.getElementById("usersList");
+const userList = document.getElementById("userList");
 const typingBar = document.getElementById("typingBar");
 const connectionStatus = document.getElementById("connectionStatus");
 const statusDot = document.getElementById("statusDot");
 
 function avatarColor(name) {
     let hash = 0;
-    for (let c of name) hash = c.charCodeAt(0) + ((hash << 5) - hash);
+    for (const c of name) hash = c.charCodeAt(0) + ((hash << 5) - hash);
     return `color-${Math.abs(hash) % 8}`;
 }
 
@@ -38,9 +38,30 @@ function scrollToBottom() {
     messages.scrollTop = messages.scrollHeight;
 }
 
+function stopTyping() {
+    if (!isTyping) return;
+    isTyping = false;
+    socket.emit("chat:typing", false);
+}
+
+function startTyping() {
+    if (!isTyping) {
+        isTyping = true;
+        socket.emit("chat:typing", true);
+    }
+
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+        stopTyping();
+    }, 1200);
+}
+
 function joinChat() {
     const name = usernameInput.value.trim();
-    if (!name) return usernameInput.focus();
+    if (!name) {
+        usernameInput.focus();
+        return;
+    }
 
     myUsername = name;
     socket.emit("user:join", name);
@@ -48,57 +69,41 @@ function joinChat() {
     overlay.classList.add("hidden");
     setTimeout(() => {
         overlay.style.display = "none";
-        app.classList.remove("visible");
+        app.classList.add("visible");
         msgInput.focus();
     }, 400);
 }
 
-joinBtn.addEventListener("click", joinChat);
-usernameInput.addEventListener("keydown", (e) => e.key === "enter" && joinChat());
-
-function sendMessage() { 
+function sendMessage() {
     const text = msgInput.value.trim();
     if (!text) return;
+
     socket.emit("chat:message", text);
     msgInput.value = "";
     stopTyping();
 }
 
-sendBtn.addEventListener("click", sendMessage);
-msgInput.addEventListener("keydown", (e) => {
-    e.key === "Enter" && sendMessage();
-});
-
-msgInput.addEventListener("input", () => {
-    if (isTyping) {
-        isTyping = false;
-        socket.emit("chat:typing", false);
-    }
-    clearTimeout(typingTimer);
-})
-
-function renderMessage({ username, text, timestamp, socketId }) { 
+function renderMessage({ username, text, timestamp }) {
     const isMine = username === myUsername;
 
     const div = document.createElement("div");
     div.className = "msg";
-
     div.innerHTML = `
-    <div class="msg-avatar ${avatarColor(username)}">${initials(username)}</div>
-<div class="msg-body">
-    <div class="msg-meta">
-        <span class="msg-username${isMine ? 'mine' : ''}">${username}${isMine ? " (you)" : ""}</span>
-        <span class="msg-time">${formatTime(timestamp)}</span>
-    </div>
-    <div class="msg-text">${escapeHtml(text)}</div>
-</div>
+        <div class="msg-avatar ${avatarColor(username)}">${initials(username)}</div>
+        <div class="msg-body">
+            <div class="msg-meta">
+                <span class="msg-username${isMine ? " mine" : ""}">${username}${isMine ? " (you)" : ""}</span>
+                <span class="msg-time">${formatTime(timestamp)}</span>
+            </div>
+            <div class="msg-text">${escapeHtml(text)}</div>
+        </div>
     `;
 
     messages.appendChild(div);
     scrollToBottom();
 }
 
-function renderSystem({ text, timestamp }) { 
+function renderSystem({ text, timestamp }) {
     const div = document.createElement("div");
     div.className = "msg-system";
     div.textContent = `- ${text} - (${formatTime(timestamp)})`;
@@ -106,30 +111,32 @@ function renderSystem({ text, timestamp }) {
     scrollToBottom();
 }
 
-function renderUsers({ text, timestamp }) {
+function renderUsers(users) {
     userList.innerHTML = "";
-    usersList.onbeforematch((name) => {
+
+    users.forEach((name) => {
         const li = document.createElement("li");
         li.textContent = name;
         if (name === myUsername) li.classList.add("me");
-        usersList.appendChild(li);
-    })
+        userList.appendChild(li);
+    });
 }
 
 function renderTyping() {
-    if (typingHours.size === 0) { 
+    if (typingUsers.size === 0) {
         typingBar.innerHTML = "";
         return;
     }
+
     const names = [...typingUsers].join(", ");
     const label = typingUsers.size === 1 ? "is typing" : "are typing";
     typingBar.innerHTML = `
-    <div class="typing-dots"><span></span><span></span><span></span></div>
-    <span>${names} ${label}...</span>
-    `
+        <div class="typing-dots"><span></span><span></span><span></span></div>
+        <span>${names} ${label}...</span>
+    `;
 }
 
-function escapeHtml(str) { 
+function escapeHtml(str) {
     return str
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -138,24 +145,40 @@ function escapeHtml(str) {
         .replace(/'/g, "&#039;");
 }
 
+joinBtn.addEventListener("click", joinChat);
+usernameInput.addEventListener("keydown", (e) => e.key === "Enter" && joinChat());
+
+sendBtn.addEventListener("click", sendMessage);
+msgInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendMessage();
+});
+msgInput.addEventListener("input", startTyping);
+
 socket.on("chat:message", renderMessage);
 socket.on("system:message", renderSystem);
 socket.on("user:update", renderUsers);
 
-socket.on("chat:typing", ({ username, isTyping }) => {
+socket.on("chat:typing", ({ username, isTyping: typing }) => {
     if (username === myUsername) return;
-    isTyping ? typingUsers.add(username) : typingUsers.delete(username);
+
+    if (typing) {
+        typingUsers.add(username);
+    } else {
+        typingUsers.delete(username);
+    }
     renderTyping();
-})
+});
 
 socket.on("connect", () => {
     connectionStatus.textContent = "Connected";
     connectionStatus.classList.remove("offline");
     statusDot.classList.remove("offline");
-})
+});
 
 socket.on("disconnect", () => {
     connectionStatus.textContent = "Disconnected";
     connectionStatus.classList.add("offline");
     statusDot.classList.add("offline");
+    typingUsers.clear();
+    renderTyping();
 });

@@ -1,6 +1,6 @@
 const express = require('express')
 const http = require('http')
-const { server } = require('socket.io')
+const { Server } = require('socket.io')
 const path = require('path')
 
 const app = express()
@@ -8,65 +8,61 @@ const server = http.createServer(app)
 const io = new Server(server)
 
 const PORT = process.env.PORT || 3000
+const users = {}
 
+app.use(express.static(path.join(__dirname, 'public')))
 
-const user = {}
+io.on('connection', (socket) => {
+  console.log('Socket Connected', socket.id)
 
-app.use(express.static(path.join(__dirname, 'public')));
+  socket.on('user:join', (username) => {
+    users[socket.id] = username
+    console.log(`${username} joined`)
 
-io.on("connection", (socket) => {
-    console.log(" Socket Connected ", socket.id);
-
-    socket.on("user:join", (username) => {
-        user[socket.id] = username
-        console.log(` ${username} joined the`);
-
-        socket.broadcast.emit("system:message", {
-            text: `${username} joined the chat`,
-            timestamp: Date.now(),
-        })
-
-        io.emit("user:update", Object.values(user))
+    socket.broadcast.emit('system:message', {
+      text: `${username} joined the chat`,
+      timestamp: Date.now(),
     })
-});
 
-socket.on("chat:message", (msg) => {
-    const username = user[socket.id] || "Anonymous"
-    console.log(`${username}: ${msg}`);
+    io.emit('user:update', Object.values(users))
+  })
 
-    io.emit("chat:message", {
-        username,
-        text: msg,
-        timestamp: Date.now(),
-        socketId: socket.id,
+  socket.on('chat:message', (msg) => {
+    const username = users[socket.id] || 'Anonymous'
+    console.log(`${username}: ${msg}`)
+
+    io.emit('chat:message', {
+      username,
+      text: msg,
+      timestamp: Date.now(),
+      socketId: socket.id,
     })
-})
+  })
 
-socket.on("chat:typing", (istyping) => {
-    const username = user[socket.id] || "Anonymous"
-    if (username) {
-        socket.broadcast.emit("chat:typing", {
-            username,
-            istyping,
-        })
-    }
-})
+  socket.on('chat:typing', (isTyping) => {
+    const username = users[socket.id] || 'Anonymous'
+    socket.broadcast.emit('chat:typing', {
+      username,
+      isTyping,
+    })
+  })
 
-socket.on("disconnect", () => { 
-    const username = user[socket.id]
-    if (username) {
-        delete user[socket.id]
-        console.log(`${username} disconnected`);
+  socket.on('disconnect', () => {
+    const username = users[socket.id]
+    if (!username) return
 
-        io.emit("system.message", {
-            text: `${username} left the chat`,
-            timestamp: Date.now(),
-        });
+    delete users[socket.id]
+    console.log(`${username} disconnected`)
 
-        io.emit("user:update", Object.values(user));
-    }
+    io.emit('system:message', {
+      text: `${username} left the chat`,
+      timestamp: Date.now(),
+    })
+
+    io.emit('user:update', Object.values(users))
+  })
 })
 
 server.listen(PORT, () => {
-    console.log(`Server is running on port http://localhost:${PORT}`);
+  console.log(`Server is running on http://localhost:${PORT}`)
 })
